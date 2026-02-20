@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MAC Magnet - Premium MAC Changer</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+
+<body>
+    <div class="container">
+        <div id="admin-warning" class="admin-warning">
+            ⚠️ <b>Caution:</b> Not running as Administrator. MAC changes will fail.
+        </div>
+        <h1>MAC Magnet</h1>
+        <p class="subtitle">Cross-platform Network Identity Manager</p>
+
+        <div class="form-group">
+            <label for="adapter-select">Select Network Adapter</label>
+            <select id="adapter-select">
+                <option value="" disabled selected>Loading adapters...</option>
+            </select>
+            <div id="adapter-info" class="adapter-info"></div>
+        </div>
+
+        <div class="form-group">
+            <label for="new-mac">New MAC Address</label>
+            <div class="mac-input-wrapper">
+                <input type="text" id="new-mac" placeholder="XX:XX:XX:XX:XX:XX" maxlength="17">
+                <button class="btn btn-secondary" id="random-btn">Random</button>
+            </div>
+        </div>
+
+        <div class="btn-group">
+            <button class="btn btn-primary" id="change-btn">
+                <div class="loader"></div>
+                <span>Update MAC</span>
+            </button>
+            <button class="btn btn-outline" id="restore-btn">
+                <div class="loader"></div>
+                <span>Restore Original</span>
+            </button>
+        </div>
+
+        <div id="status" class="status"></div>
+    </div>
+
+    <script>
+        const adapterSelect = document.getElementById('adapter-select');
+        const adapterInfo = document.getElementById('adapter-info');
+        const newMacInput = document.getElementById('new-mac');
+        const randomBtn = document.getElementById('random-btn');
+        const changeBtn = document.getElementById('change-btn');
+        const restoreBtn = document.getElementById('restore-btn');
+        const statusDiv = document.getElementById('status');
+        const adminWarning = document.getElementById('admin-warning');
+
+        let adapters = [];
+
+        async function checkStatus() {
+            try {
+                const response = await fetch('/api/status');
+                const data = await response.json();
+                if (!data.is_admin) {
+                    adminWarning.classList.add('visible');
+                } else {
+                    adminWarning.classList.remove('visible');
+                }
+            } catch (err) {
+                console.error("Status check failed", err);
+            }
+        }
+
+        async function loadAdapters() {
+            try {
+                const response = await fetch('/api/adapters');
+                adapters = await response.json();
+
+                adapterSelect.innerHTML = adapters.length > 0
+                    ? '<option value="" disabled selected>Choose an adapter</option>'
+                    : '<option value="" disabled selected>No adapters found</option>';
+
+                adapters.forEach(adapter => {
+                    const option = document.createElement('option');
+                    option.value = adapter.id;
+                    option.textContent = adapter.name;
+                    adapterSelect.appendChild(option);
+                });
+
+                // Keep selection if possible
+                const currentVal = adapterSelect.getAttribute('data-last-val');
+                if (currentVal && adapters.find(a => a.id === currentVal)) {
+                    adapterSelect.value = currentVal;
+                    updateInfo();
+                }
+            } catch (err) {
+                showStatus('Error loading adapters. Ensure you are running as Admin/Sudo.', 'error');
+            }
+        }
+
+        function updateInfo() {
+            const adapter = adapters.find(a => a.id === adapterSelect.value);
+            if (adapter) {
+                adapterInfo.innerHTML = `Current MAC: <b>${formatMac(adapter.current_mac)}</b>`;
+            }
+        }
+
+        adapterSelect.addEventListener('change', () => {
+            adapterSelect.setAttribute('data-last-val', adapterSelect.value);
+            updateInfo();
+        });
+
+        function formatMac(mac) {
+            if (!mac || mac === 'Not Set' || mac === 'Unknown') return mac;
+            // Clean and reformat
+            const clean = mac.replace(/[^0-9A-F]/gi, '').toUpperCase();
+            return clean.match(/.{1,2}/g).join(':');
+        }
+
+        function generateRandomMac() {
+            const hexChars = '0123456789ABCDEF';
+            let mac = '';
+            for (let i = 0; i < 6; i++) {
+                let byte = '';
+                if (i === 0) {
+                    const first = hexChars[Math.floor(Math.random() * 16)];
+                    const second = '26AE'[Math.floor(Math.random() * 4)];
+                    byte = first + second;
+                } else {
+                    byte = hexChars[Math.floor(Math.random() * 16)] + hexChars[Math.floor(Math.random() * 16)];
+                }
+                mac += byte + (i === 5 ? '' : ':');
+            }
+            return mac;
+        }
+
+        randomBtn.addEventListener('click', () => {
+            newMacInput.value = generateRandomMac();
+        });
+
+        changeBtn.addEventListener('click', async () => handleAction('change'));
+        restoreBtn.addEventListener('click', async () => handleAction('restore'));
+
+        async function handleAction(type) {
+            const adapterId = adapterSelect.value;
+            const newMac = newMacInput.value;
+
+            if (!adapterId) {
+                showStatus('Please select an adapter', 'error');
+                return;
+            }
+
+            if (type === 'change' && !/^[0-9A-F:]{12,17}$/i.test(newMac)) {
+                showStatus('Invalid MAC address format', 'error');
+                return;
+            }
+
+            const adapter = adapters.find(a => a.id === adapterId);
+            const btn = type === 'change' ? changeBtn : restoreBtn;
+
+            setLoading(btn, true);
+            showStatus('Processing... Network may briefly disconnect.', 'info');
+
+            try {
+                const endpoint = type === 'change' ? '/api/change-mac' : '/api/restore-mac';
+                const body = { id: adapterId, name: adapter.name };
+                if (type === 'change') body.new_mac = newMac;
+
+                const response = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+
+                const result = await response.json();
+                if (result.success) {
+                    showStatus(type === 'change' ? 'MAC updated successfully!' : 'Original MAC restored!', 'success');
+                    await loadAdapters();
+                } else {
+                    showStatus(result.error || 'Operation failed', 'error');
+                }
+            } catch (err) {
+                showStatus('An error occurred during the process', 'error');
+            } finally {
+                setLoading(btn, false);
+            }
+        }
+
+        function showStatus(text, type) {
+            statusDiv.textContent = text;
+            statusDiv.className = 'status ' + type;
+            statusDiv.style.display = 'block';
+        }
+
+        function setLoading(btn, isLoading) {
+            if (isLoading) {
+                btn.classList.add('loading');
+                changeBtn.disabled = true;
+                restoreBtn.disabled = true;
+            } else {
+                btn.classList.remove('loading');
+                changeBtn.disabled = false;
+                restoreBtn.disabled = false;
+            }
+        }
+
+        newMacInput.addEventListener('input', (e) => {
+            let value = e.target.value.toUpperCase().replace(/[^0-9A-F]/g, '');
+            let formatted = '';
+            for (let i = 0; i < value.length && i < 12; i++) {
+                formatted += value[i];
+                if ((i + 1) % 2 === 0 && i < 11 && i < value.length) {
+                    if (i !== 11) formatted += ':';
+                }
+            }
+            // Limit to 17 chars (12 hex + 5 colons)
+            e.target.value = formatted.substring(0, 17);
+        });
+
+        checkStatus();
+        loadAdapters();
+    </script>
+</body>
+
+</html>
